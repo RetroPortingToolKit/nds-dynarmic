@@ -142,6 +142,10 @@ void IREmitter::SetCpsr(const IR::U32& value) {
     Inst(Opcode::A32SetCpsr, value);
 }
 
+void IREmitter::CpsrControlWrite(const IR::U32& value) {
+    Inst(Opcode::A32CpsrControlWrite, Imm32(current_location.PC()), value);
+}
+
 void IREmitter::SetCpsrNZCV(const IR::NZCV& value) {
     Inst(Opcode::A32SetCpsrNZCV, value);
 }

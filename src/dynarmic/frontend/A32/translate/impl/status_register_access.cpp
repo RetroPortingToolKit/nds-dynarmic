@@ -42,6 +42,13 @@ bool TranslatorVisitor::arm_MSR_imm(Cond cond, unsigned mask, int rotate, Imm<8>
     const bool write_e = mcl::bit::get_bit<1>(mask);
     const u32 imm32 = ArmExpandImm(rotate, imm8);
 
+    if (mask == 1 && options.enable_native_cpsr_control) {
+        ir.BranchWritePC(ir.Imm32(ir.current_location.PC() + 4));
+        ir.CpsrControlWrite(ir.Imm32(imm32));
+        ir.SetTerm(IR::Term::CheckHalt{IR::Term::LinkBlock{ir.current_location.AdvancePC(4)}});
+        return false;
+    }
+
     if (write_nzcvq) {
         ir.SetCpsrNZCVQ(ir.Imm32(imm32 & 0xF8000000));
     }
@@ -79,6 +86,13 @@ bool TranslatorVisitor::arm_MSR_reg(Cond cond, unsigned mask, Reg n) {
     const bool write_g = mcl::bit::get_bit<2>(mask);
     const bool write_e = mcl::bit::get_bit<1>(mask);
     const auto value = ir.GetRegister(n);
+
+    if (mask == 1 && options.enable_native_cpsr_control) {
+        ir.BranchWritePC(ir.Imm32(ir.current_location.PC() + 4));
+        ir.CpsrControlWrite(value);
+        ir.SetTerm(IR::Term::CheckHalt{IR::Term::LinkBlock{ir.current_location.AdvancePC(4)}});
+        return false;
+    }
 
     if (!write_e) {
         if (write_nzcvq) {

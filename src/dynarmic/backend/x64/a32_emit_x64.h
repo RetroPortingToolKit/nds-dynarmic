@@ -76,6 +76,9 @@ protected:
 
     std::map<std::tuple<bool, size_t, int, int>, void (*)()> read_fallbacks;
     std::map<std::tuple<bool, size_t, int, int>, void (*)()> write_fallbacks;
+    decltype(read_fallbacks) timed_read_fallbacks;
+    decltype(write_fallbacks) timed_write_fallbacks;
+    void EmitTimedMemoryPrelude(A32EmitContext& ctx, IR::Inst* inst, const Xbyak::Reg64& address, Xbyak::Label& untimed);
     std::map<std::tuple<bool, size_t, int, int>, void (*)()> exclusive_write_fallbacks;
     void GenFastmemFallbacks();
 

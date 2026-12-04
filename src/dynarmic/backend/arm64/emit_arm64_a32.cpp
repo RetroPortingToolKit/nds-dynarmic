@@ -22,6 +22,12 @@ namespace Dynarmic::Backend::Arm64 {
 
 using namespace oaknut::util;
 
+template<>
+void EmitIR<IR::Opcode::A32CpsrControlWrite>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    // This optional opcode is emitted only by the x64-enabled translator.
+    ASSERT_FALSE("x64-only CPSR control hook reached ARM64 lowering");
+}
+
 oaknut::Label EmitA32Cond(oaknut::CodeGenerator& code, EmitContext&, IR::Cond cond) {
     oaknut::Label pass;
     // TODO: Flags in host flags

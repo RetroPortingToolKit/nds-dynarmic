@@ -184,6 +184,16 @@ void Jit::InvalidateCacheRange(std::uint32_t start_address, std::size_t length) 
     impl->InvalidateCacheRange(start_address, length);
 }
 
+bool Jit::PrepareBlock(std::uint64_t) {
+    // Optional host preparation is currently x64-only. Keep ordinary execution
+    // fully functional and let callers retain demand compilation elsewhere.
+    return false;
+}
+
+std::uint64_t Jit::CodeCacheGeneration() const {
+    return 0;
+}
+
 void Jit::Reset() {
     impl->Reset();
 }

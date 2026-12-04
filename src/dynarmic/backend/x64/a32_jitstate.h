@@ -12,6 +12,7 @@
 namespace Dynarmic::Backend::X64 {
 
 class BlockOfCode;
+struct StackLayout;
 
 #ifdef _MSC_VER
 #    pragma warning(push)
@@ -41,6 +42,10 @@ struct A32JitState {
     u32 guest_MXCSR = 0x00001f80;
     u32 asimd_MXCSR = 0x00009fc0;
     volatile u32 halt_reason = 0;
+    // Borrowed only during an opted-in synchronous memory callback. Never
+    // serialized, transferred or dereferenced outside the active Run stack.
+    StackLayout* memory_callback_stack = nullptr;
+    u64 memory_callback_prefix = 0;
 
     // Exclusive state
     u32 exclusive_state = 0;

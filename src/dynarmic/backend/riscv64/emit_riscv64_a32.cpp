@@ -17,6 +17,11 @@
 
 namespace Dynarmic::Backend::RV64 {
 
+template<>
+void EmitIR<IR::Opcode::A32CpsrControlWrite>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    ASSERT_FALSE("x64-only CPSR control hook reached RV64 lowering");
+}
+
 void EmitA32Cond(biscuit::Assembler& as, EmitContext&, IR::Cond cond, biscuit::Label* label) {
     as.LWU(Xscratch0, offsetof(A32JitState, cpsr_nzcv), Xstate);
     as.SRLIW(Xscratch0, Xscratch0, 28);
