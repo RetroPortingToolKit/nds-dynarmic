@@ -19,12 +19,59 @@
 #include "dynarmic/backend/x64/emit_x64_memory.h"
 #include "dynarmic/backend/x64/exclusive_monitor_friend.h"
 #include "dynarmic/backend/x64/perf_map.h"
+#include "dynarmic/backend/x64/stack_layout.h"
 #include "dynarmic/common/x64_disassemble.h"
 #include "dynarmic/interface/exclusive_monitor.h"
 
 namespace Dynarmic::Backend::X64 {
 
 using namespace Xbyak::util;
+
+static void SynchronizeMemoryTicks(A32::UserCallbacks* callbacks, A32JitState* state) {
+    auto& stack = *state->memory_callback_stack;
+    const s64 prefix = static_cast<s64>(state->memory_callback_prefix);
+    stack.cycles_remaining -= prefix;
+    callbacks->AddTicks(static_cast<u64>(stack.cycles_to_run - stack.cycles_remaining));
+    const u64 remaining = callbacks->GetTicksRemaining();
+    stack.cycles_to_run = static_cast<s64>(remaining);
+    stack.cycles_remaining = static_cast<s64>(remaining) + prefix;
+}
+
+template<auto callback>
+static auto TimedMemoryRead(A32::UserCallbacks* callbacks, u32 address, A32JitState* state) {
+    SynchronizeMemoryTicks(callbacks, state);
+    const auto value = (callbacks->*callback)(address);
+    SynchronizeMemoryTicks(callbacks, state);
+    return value;
+}
+
+template<typename T, auto callback>
+static void TimedMemoryWrite(A32::UserCallbacks* callbacks, u32 address, T value, A32JitState* state) {
+    SynchronizeMemoryTicks(callbacks, state);
+    (callbacks->*callback)(address, value);
+    SynchronizeMemoryTicks(callbacks, state);
+}
+
+void A32EmitX64::EmitTimedMemoryPrelude(A32EmitContext& ctx, IR::Inst* inst, const Xbyak::Reg64& address, Xbyak::Label& untimed) {
+    const u32 mask = conf.memory_tick_address_mask;
+    const u32 match = conf.memory_tick_address_value;
+    ASSERT((match & mask) == match);
+    const u32 inverse = ~mask;
+    if ((inverse & (inverse + 1u)) == 0) {
+        // Upper contiguous masks need no scratch register or spill at all.
+        if (match != 0) { code.cmp(address.cvt32(), match); code.jb(untimed, code.T_NEAR); }
+        if ((match | inverse) != 0xFFFFFFFFu) { code.cmp(address.cvt32(), match | inverse); code.ja(untimed, code.T_NEAR); }
+    } else {
+        code.push(rax); code.mov(eax, address.cvt32()); code.and_(eax, mask); code.cmp(eax, match); code.pop(rax); code.jne(untimed, code.T_NEAR);
+    }
+    const u64 prefix = conf.memory_access_tick_prefix(ctx.block.Location().Value(), inst->GetArg(0).GetU64());
+    ASSERT(prefix <= 0x7FFFFFFFu);
+    code.mov(qword[r15 + offsetof(A32JitState, memory_callback_prefix)], static_cast<u32>(prefix));
+    code.push(rax);
+    code.lea(rax, ptr[rsp + sizeof(u64) + ABI_SHADOW_SPACE]);
+    code.mov(qword[r15 + offsetof(A32JitState, memory_callback_stack)], rax);
+    code.pop(rax);
+}
 
 void A32EmitX64::GenFastmemFallbacks() {
     const std::initializer_list<int> idxes{0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
@@ -40,6 +87,18 @@ void A32EmitX64::GenFastmemFallbacks() {
         {32, Devirtualize<&A32::UserCallbacks::MemoryWrite32>(conf.callbacks)},
         {64, Devirtualize<&A32::UserCallbacks::MemoryWrite64>(conf.callbacks)},
     }};
+    const std::map<size_t, ArgCallback> timed_reads{
+        {8, {TimedMemoryRead<&A32::UserCallbacks::MemoryRead8>, reinterpret_cast<u64>(conf.callbacks)}},
+        {16, {TimedMemoryRead<&A32::UserCallbacks::MemoryRead16>, reinterpret_cast<u64>(conf.callbacks)}},
+        {32, {TimedMemoryRead<&A32::UserCallbacks::MemoryRead32>, reinterpret_cast<u64>(conf.callbacks)}},
+        {64, {TimedMemoryRead<&A32::UserCallbacks::MemoryRead64>, reinterpret_cast<u64>(conf.callbacks)}},
+    };
+    const std::map<size_t, ArgCallback> timed_writes{
+        {8, {TimedMemoryWrite<u8, &A32::UserCallbacks::MemoryWrite8>, reinterpret_cast<u64>(conf.callbacks)}},
+        {16, {TimedMemoryWrite<u16, &A32::UserCallbacks::MemoryWrite16>, reinterpret_cast<u64>(conf.callbacks)}},
+        {32, {TimedMemoryWrite<u32, &A32::UserCallbacks::MemoryWrite32>, reinterpret_cast<u64>(conf.callbacks)}},
+        {64, {TimedMemoryWrite<u64, &A32::UserCallbacks::MemoryWrite64>, reinterpret_cast<u64>(conf.callbacks)}},
+    };
     const std::array<std::pair<size_t, ArgCallback>, 4> exclusive_write_callbacks{{
         {8, Devirtualize<&A32::UserCallbacks::MemoryWriteExclusive8>(conf.callbacks)},
         {16, Devirtualize<&A32::UserCallbacks::MemoryWriteExclusive16>(conf.callbacks)},
@@ -50,9 +109,11 @@ void A32EmitX64::GenFastmemFallbacks() {
     for (bool ordered : {false, true}) {
         for (int vaddr_idx : idxes) {
             for (int value_idx : idxes) {
+                for (bool timed : {false, true}) {
+                    if (timed && (!conf.enable_cycle_counting || !conf.memory_access_tick_prefix)) continue;
                 for (const auto& [bitsize, callback] : read_callbacks) {
                     code.align();
-                    read_fallbacks[std::make_tuple(ordered, bitsize, vaddr_idx, value_idx)] = code.getCurr<void (*)()>();
+                    (timed ? timed_read_fallbacks : read_fallbacks)[std::make_tuple(ordered, bitsize, vaddr_idx, value_idx)] = code.getCurr<void (*)()>();
                     ABI_PushCallerSaveRegistersAndAdjustStackExcept(code, HostLocRegIdx(value_idx));
                     if (vaddr_idx != code.ABI_PARAM2.getIdx()) {
                         code.mov(code.ABI_PARAM2, Xbyak::Reg64{vaddr_idx});
@@ -60,19 +121,22 @@ void A32EmitX64::GenFastmemFallbacks() {
                     if (ordered) {
                         code.mfence();
                     }
-                    callback.EmitCall(code);
+                    if (timed) {
+                        code.mov(code.ABI_PARAM3, r15);
+                        timed_reads.at(bitsize).EmitCall(code);
+                    } else callback.EmitCall(code);
                     if (value_idx != code.ABI_RETURN.getIdx()) {
                         code.mov(Xbyak::Reg64{value_idx}, code.ABI_RETURN);
                     }
                     ABI_PopCallerSaveRegistersAndAdjustStackExcept(code, HostLocRegIdx(value_idx));
                     code.ZeroExtendFrom(bitsize, Xbyak::Reg64{value_idx});
                     code.ret();
-                    PerfMapRegister(read_fallbacks[std::make_tuple(ordered, bitsize, vaddr_idx, value_idx)], code.getCurr(), fmt::format("a32_read_fallback_{}", bitsize));
+                    PerfMapRegister((timed ? timed_read_fallbacks : read_fallbacks)[std::make_tuple(ordered, bitsize, vaddr_idx, value_idx)], code.getCurr(), fmt::format("a32_read_fallback_{}", bitsize));
                 }
 
                 for (const auto& [bitsize, callback] : write_callbacks) {
                     code.align();
-                    write_fallbacks[std::make_tuple(ordered, bitsize, vaddr_idx, value_idx)] = code.getCurr<void (*)()>();
+                    (timed ? timed_write_fallbacks : write_fallbacks)[std::make_tuple(ordered, bitsize, vaddr_idx, value_idx)] = code.getCurr<void (*)()>();
                     ABI_PushCallerSaveRegistersAndAdjustStack(code);
                     if (vaddr_idx == code.ABI_PARAM3.getIdx() && value_idx == code.ABI_PARAM2.getIdx()) {
                         code.xchg(code.ABI_PARAM2, code.ABI_PARAM3);
@@ -90,13 +154,18 @@ void A32EmitX64::GenFastmemFallbacks() {
                         }
                     }
                     code.ZeroExtendFrom(bitsize, code.ABI_PARAM3);
-                    callback.EmitCall(code);
+                    if (timed) {
+                        code.mov(code.ABI_PARAM4, r15);
+                        timed_writes.at(bitsize).EmitCall(code);
+                    } else callback.EmitCall(code);
                     if (ordered) {
                         code.mfence();
                     }
                     ABI_PopCallerSaveRegistersAndAdjustStack(code);
                     code.ret();
-                    PerfMapRegister(write_fallbacks[std::make_tuple(ordered, bitsize, vaddr_idx, value_idx)], code.getCurr(), fmt::format("a32_write_fallback_{}", bitsize));
+                    PerfMapRegister((timed ? timed_write_fallbacks : write_fallbacks)[std::make_tuple(ordered, bitsize, vaddr_idx, value_idx)], code.getCurr(), fmt::format("a32_write_fallback_{}", bitsize));
+                }
+
                 }
 
                 for (const auto& [bitsize, callback] : exclusive_write_callbacks) {
@@ -131,9 +200,11 @@ void A32EmitX64::GenFastmemFallbacks() {
     }
 }
 
+#define NDS_A32_CALLBACK_TIMING 1
 #define Axx A32
 #include "dynarmic/backend/x64/emit_x64_memory.cpp.inc"
 #undef Axx
+#undef NDS_A32_CALLBACK_TIMING
 
 void A32EmitX64::EmitA32ReadMemory8(A32EmitContext& ctx, IR::Inst* inst) {
     EmitMemoryRead<8, &A32::UserCallbacks::MemoryRead8>(ctx, inst);

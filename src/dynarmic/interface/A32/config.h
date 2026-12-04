@@ -4,10 +4,12 @@
  */
 
 #pragma once
+#define NDS_OBSERVATION_CALLBACKS_V1 1
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -25,6 +27,8 @@ namespace A32 {
 using VAddr = std::uint32_t;
 
 class Coprocessor;
+
+enum class CpsrControlWriteResult { Unsupported, Continue, Observe };
 
 enum class Exception {
     /// An UndefinedFault occured due to executing instruction with an unallocated encoding
@@ -110,6 +114,13 @@ struct UserCallbacks : public TranslateCallbacks {
 
     virtual void InstructionSynchronizationBarrierRaised() {}
 
+    // Optional privileged MSR CPSR_c hook. Unsupported requests are handed
+    // to InterpreterFallback before effects. Observe commits I/F and returns
+    // from Run at the next instruction; Continue stays in native dispatch.
+    virtual CpsrControlWriteResult CpsrControlWrite(VAddr, std::uint32_t, std::uint32_t) {
+        return CpsrControlWriteResult::Unsupported;
+    }
+
     // Timing-related callbacks
     // ticks ticks have passed
     virtual void AddTicks(std::uint64_t ticks) = 0;
@@ -163,6 +174,11 @@ struct UserConfig {
     ///       So there might be wrongly faulted pages which maps to nullptr.
     ///       This can be avoided by carefully allocating the memory region.
     bool absolute_offset_page_table = false;
+    // NDS_READONLY_PAGE_TABLE_V1: x64 read-only page-table qualification.
+    // Filter runs at translation time, with the memory operation's location.
+    bool page_table_read_only = false;
+    std::function<bool(std::uint64_t)> page_table_read_filter;
+
     /// Masks out the first N bits in host pointers from the page table.
     /// The intention behind this is to allow users of Dynarmic to pack attributes in the
     /// same integer and update the pointer attribute pair atomically.
@@ -223,6 +239,21 @@ struct UserConfig {
     /// This allows accurately emulating protection fault handlers. If true, we check
     /// for exit after every data memory access by the emulated program.
     bool check_halt_on_memory_access = false;
+
+    // NDS_CALLBACK_TICKS_V1: x64 slow-memory callbacks synchronize the exact
+    // current-block prefix before/after access. Empty retains existing code.
+    // Return ticks before this instruction, using location descriptors. The
+    // instruction must retain its normal retirement terminal; this does not
+    // introduce a mid-instruction exit. Direct memory paths are unchanged.
+    std::function<std::uint64_t(std::uint64_t, std::uint64_t)> memory_access_tick_prefix;
+    // Restrict synchronization to matching guest addresses; unmatched slow
+    // RAM callbacks keep their existing callback. Zero mask matches all.
+    std::uint32_t memory_tick_address_mask = 0;
+    std::uint32_t memory_tick_address_value = 0;
+
+    // NDS_CPSR_CONTROL_V1: x64 guarded MSR CPSR_c I/F-only writes. Mode,
+    // execution-state and user-mode changes retain interpreter fallback.
+    bool enable_native_cpsr_control = false;
 
     /// This option allows you to disable cycle counting. If this is set to false,
     /// AddTicks and GetTicksRemaining are never called, and no cycle counting is done.

@@ -173,6 +173,25 @@ struct Jit::Impl {
         return jit_state.SetFpscr(value);
     }
 
+    bool PrepareBlock(u64 location_descriptor) {
+        if (jit_interface->is_executing)
+            return false;
+        PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
+        const IR::LocationDescriptor descriptor{location_descriptor};
+        if (emitter.GetBasicBlock(descriptor))
+            return true;
+        // Match GetBasicBlock's reserve, but do not evict useful live code to
+        // make room for speculative preparation.
+        if (block_of_code.SpaceRemaining() < 1 * 1024 * 1024)
+            return false;
+        GetBasicBlock(descriptor);
+        return true;
+    }
+
+    u64 CodeCacheGeneration() const {
+        return code_cache_generation;
+    }
+
     void DumpDisassembly() const {
         const size_t size = reinterpret_cast<const char*>(block_of_code.getCurr()) - reinterpret_cast<const char*>(block_of_code.GetCodeBegin());
         Common::DumpDisassembledX64(block_of_code.GetCodeBegin(), size);
@@ -213,7 +232,7 @@ private:
         }
         block_of_code.EnsureMemoryCommitted(MINIMUM_REMAINING_CODESIZE);
 
-        IR::Block ir_block = A32::Translate(A32::LocationDescriptor{descriptor}, conf.callbacks, {conf.arch_version, conf.define_unpredictable_behaviour, conf.hook_hint_instructions});
+        IR::Block ir_block = A32::Translate(A32::LocationDescriptor{descriptor}, conf.callbacks, {conf.arch_version, conf.define_unpredictable_behaviour, conf.hook_hint_instructions, conf.enable_native_cpsr_control});
         Optimization::PolyfillPass(ir_block, polyfill_options);
         Optimization::NamingPass(ir_block);
         if (conf.HasOptimization(OptimizationFlag::GetSetElimination) && !conf.check_halt_on_memory_access) {
@@ -247,6 +266,7 @@ private:
             } else {
                 emitter.InvalidateCacheRanges(invalid_cache_ranges);
             }
+            ++code_cache_generation;
             invalid_cache_ranges.clear();
             invalidate_entire_cache = false;
         }
@@ -265,6 +285,7 @@ private:
     bool invalidate_entire_cache = false;
     boost::icl::interval_set<u32> invalid_cache_ranges;
     std::mutex invalidation_mutex;
+    u64 code_cache_generation = 0;
 };
 
 Jit::Jit(UserConfig conf)
@@ -334,6 +355,14 @@ void Jit::SetFpscr(std::uint32_t value) {
 
 void Jit::ClearExclusiveState() {
     impl->ClearExclusiveState();
+}
+
+bool Jit::PrepareBlock(std::uint64_t location_descriptor) {
+    return impl->PrepareBlock(location_descriptor);
+}
+
+std::uint64_t Jit::CodeCacheGeneration() const {
+    return impl->CodeCacheGeneration();
 }
 
 void Jit::DumpDisassembly() const {

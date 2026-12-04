@@ -41,6 +41,17 @@ public:
     void ClearCache();
 
     /**
+     * NDS_PREPARED_BLOCKS_V1: prepare code without executing guest instructions.
+     * Caller owns the CPU thread and supplies a qualified location descriptor.
+     * Refuses to evict cached code for preparation; false also means unsupported.
+     * Normal Run/Step remains available on every backend.
+     */
+    bool PrepareBlock(std::uint64_t location_descriptor);
+    // Changes after cache/range invalidation, including automatic capacity resets.
+    // Preparation-unsupported backends return zero.
+    std::uint64_t CodeCacheGeneration() const;
+
+    /**
      * Invalidate the code cache at a range of addresses.
      * @param start_address The starting address of the range to invalidate.
      * @param length The length (in bytes) of the range to invalidate.

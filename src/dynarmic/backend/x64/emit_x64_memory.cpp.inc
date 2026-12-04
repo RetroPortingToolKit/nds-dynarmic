@@ -57,7 +57,9 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
     const bool ordered = IsOrdered(args[2].GetImmediateAccType());
     const auto fastmem_marker = ShouldFastmem(ctx, inst);
 
-    if (!conf.page_table && !fastmem_marker) {
+    const bool use_page_table = conf.page_table &&
+        (!conf.page_table_read_filter || conf.page_table_read_filter(inst->GetArg(0).GetU64()));
+    if (!use_page_table && !fastmem_marker) {
         // Neither fastmem nor page table: Use callbacks
         if constexpr (bitsize == 128) {
             ctx.reg_alloc.HostCall(nullptr, {}, args[1]);
@@ -71,6 +73,18 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
             if (ordered) {
                 code.mfence();
             }
+#ifdef NDS_A32_CALLBACK_TIMING
+            if (conf.enable_cycle_counting && conf.memory_access_tick_prefix) {
+                Xbyak::Label untimed, done;
+                EmitTimedMemoryPrelude(ctx, inst, code.ABI_PARAM2, untimed);
+                code.mov(code.ABI_PARAM3, r15);
+                ArgCallback{TimedMemoryRead<callback>, reinterpret_cast<u64>(conf.callbacks)}.EmitCall(code);
+                code.jmp(done, code.T_NEAR);
+                code.L(untimed);
+                Devirtualize<callback>(conf.callbacks).EmitCall(code);
+                code.L(done);
+            } else
+#endif
             Devirtualize<callback>(conf.callbacks).EmitCall(code);
             code.ZeroExtendFrom(bitsize, code.ABI_RETURN);
         }
@@ -124,6 +138,16 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
 
         ctx.deferred_emits.emplace_back([=, this, &ctx] {
             code.L(*abort);
+#ifdef NDS_A32_CALLBACK_TIMING
+            if (conf.enable_cycle_counting && conf.memory_access_tick_prefix) {
+                Xbyak::Label untimed;
+                EmitTimedMemoryPrelude(ctx, inst, vaddr, untimed);
+                code.call(timed_read_fallbacks.at(std::make_tuple(ordered, bitsize, vaddr.getIdx(), value_idx)));
+                EmitCheckMemoryAbort(ctx, inst, end.get());
+                code.jmp(*end, code.T_NEAR);
+                code.L(untimed);
+            }
+#endif
             code.call(wrapped_fn);
             EmitCheckMemoryAbort(ctx, inst, end.get());
             code.jmp(*end, code.T_NEAR);
@@ -144,7 +168,7 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
     const bool ordered = IsOrdered(args[3].GetImmediateAccType());
     const auto fastmem_marker = ShouldFastmem(ctx, inst);
 
-    if (!conf.page_table && !fastmem_marker) {
+    if ((!conf.page_table || conf.page_table_read_only) && !fastmem_marker) {
         // Neither fastmem nor page table: Use callbacks
         if constexpr (bitsize == 128) {
             ctx.reg_alloc.Use(args[1], ABI_PARAM2);
@@ -154,6 +178,18 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
             code.CallFunction(memory_write_128);
         } else {
             ctx.reg_alloc.HostCall(nullptr, {}, args[1], args[2]);
+#ifdef NDS_A32_CALLBACK_TIMING
+            if (conf.enable_cycle_counting && conf.memory_access_tick_prefix) {
+                Xbyak::Label untimed, done;
+                EmitTimedMemoryPrelude(ctx, inst, code.ABI_PARAM2, untimed);
+                code.mov(code.ABI_PARAM4, r15);
+                ArgCallback{TimedMemoryWrite<mcl::unsigned_integer_of_size<bitsize>, callback>, reinterpret_cast<u64>(conf.callbacks)}.EmitCall(code);
+                code.jmp(done, code.T_NEAR);
+                code.L(untimed);
+                Devirtualize<callback>(conf.callbacks).EmitCall(code);
+                code.L(done);
+            } else
+#endif
             Devirtualize<callback>(conf.callbacks).EmitCall(code);
         }
         if (ordered) {
@@ -211,6 +247,16 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
 
         ctx.deferred_emits.emplace_back([=, this, &ctx] {
             code.L(*abort);
+#ifdef NDS_A32_CALLBACK_TIMING
+            if (conf.enable_cycle_counting && conf.memory_access_tick_prefix) {
+                Xbyak::Label untimed;
+                EmitTimedMemoryPrelude(ctx, inst, vaddr, untimed);
+                code.call(timed_write_fallbacks.at(std::make_tuple(ordered, bitsize, vaddr.getIdx(), value_idx)));
+                EmitCheckMemoryAbort(ctx, inst, end.get());
+                code.jmp(*end, code.T_NEAR);
+                code.L(untimed);
+            }
+#endif
             code.call(wrapped_fn);
             EmitCheckMemoryAbort(ctx, inst, end.get());
             code.jmp(*end, code.T_NEAR);

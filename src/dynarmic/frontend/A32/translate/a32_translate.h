@@ -29,6 +29,7 @@ struct TranslationOptions {
     /// If this is false, we treat the instruction as a NOP.
     /// If this is true, we emit an ExceptionRaised instruction.
     bool hook_hint_instructions = true;
+    bool enable_native_cpsr_control = false;
 };
 
 /**

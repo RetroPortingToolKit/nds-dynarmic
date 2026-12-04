@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -226,6 +227,11 @@ struct UserConfig {
     ///       So there might be wrongly faulted pages which maps to nullptr.
     ///       This can be avoided by carefully allocating the memory region.
     bool absolute_offset_page_table = false;
+    // NDS_READONLY_PAGE_TABLE_V1: x64 read-only page-table qualification.
+    // Filter runs at translation time, with the memory operation's location.
+    bool page_table_read_only = false;
+    std::function<bool(std::uint64_t)> page_table_read_filter;
+
     /// Determines if we should detect memory accesses via page_table that straddle are
     /// misaligned. Accesses that straddle page boundaries will fallback to the relevant
     /// memory callback.

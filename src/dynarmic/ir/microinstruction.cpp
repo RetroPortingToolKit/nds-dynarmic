@@ -154,6 +154,7 @@ bool Inst::IsMemoryReadOrWrite() const {
 bool Inst::ReadsFromCPSR() const {
     switch (op) {
     case Opcode::A32GetCpsr:
+    case Opcode::A32CpsrControlWrite:
     case Opcode::A32GetCFlag:
     case Opcode::A32GetGEFlags:
     case Opcode::A32UpdateUpperLocationDescriptor:
@@ -172,6 +173,7 @@ bool Inst::ReadsFromCPSR() const {
 bool Inst::WritesToCPSR() const {
     switch (op) {
     case Opcode::A32SetCpsr:
+    case Opcode::A32CpsrControlWrite:
     case Opcode::A32SetCpsrNZCVRaw:
     case Opcode::A32SetCpsrNZCV:
     case Opcode::A32SetCpsrNZCVQ:
@@ -509,6 +511,7 @@ bool Inst::CausesCPUException() const {
     return op == Opcode::Breakpoint
         || op == Opcode::A32CallSupervisor
         || op == Opcode::A32ExceptionRaised
+        || op == Opcode::A32CpsrControlWrite
         || op == Opcode::A64CallSupervisor
         || op == Opcode::A64ExceptionRaised;
 }
